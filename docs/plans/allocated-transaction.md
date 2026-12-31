@@ -1,8 +1,37 @@
 # Allocated transaction: income and expense
 
-Status: planned 2026-10-08, decisions confirmed the same day. Refreshed 2026-12-31, after the recurring expense rework was merged (PR #9). The only piece built so far is hiding Recurring for transaction resource types. Next up: Phase 1.
+Status: planned 2026-10-08, decisions confirmed the same day. Refreshed 2026-12-31, after the recurring expense rework was merged (PR #9). The only piece built so far is hiding Recurring for transaction resource types. Next up: Phase A, then Phase 1.
 
 Each phase below is a stop point. Finish it, summarise, and wait for the go-ahead before the next one.
+
+## Phase A: tweaks to the current system (do first)
+
+Added 2026-12-31. Two changes to make before the transaction work. Cashflow only: no API changes and no migration, as both settings already exist.
+
+### Naming and categories on the new resource type form
+
+The form (`resource-types/create`) asks for name, description and type today. Add:
+
+- **Singular and plural**: what a resource is called, e.g. Child / Children. Optional, but both or neither. Left blank, the app default applies, as now. Same `max:255` limit as Settings > Naming.
+- **Use categories**: On or Off, using the same two cards as Settings > Use categories. On is preselected, which is today's behaviour.
+
+`ResourceTypeController::store` validates them and, once the local row exists, saves them with `Setting::set()` (`resource_term_singular`, `resource_term_plural`) and `setCategoriesEnabled()`. Both stay editable in Settings. Resource types that didn't come through this form keep the defaults.
+
+Fix while here: the "added and split across ..." message in `ExpenseController::store` takes the plural from config, not from the resource type's setting.
+
+### Resources in a drop-down in the top menu
+
+- In `components/layouts/app.blade.php`, replace the row of resource links with a drop-down like the resource type one: a `<select>` that goes to the resource's page when changed. Recurring and Settings stay as links beside it.
+- It shows the current resource on that resource's own page. Elsewhere it shows a placeholder using the plural (e.g. "Children"), so every resource can be picked from anywhere.
+- As with resource types, a single resource is a plain link, not a drop-down. With none, show nothing.
+- The mobile menu already stacks them inside the hamburger, so it stays as it is.
+
+### Tests and finish
+
+- The form saves both settings, blank naming falls back to the default, one of singular/plural on its own is rejected, and categories Off is stored.
+- The split message uses the resource type's plural.
+- The menu has a drop-down for two or more resources and a link for one.
+- Run `bin/css` after the Blade changes.
 
 ## Where things stand
 
