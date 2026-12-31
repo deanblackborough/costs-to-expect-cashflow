@@ -6,7 +6,7 @@ Each phase below is a stop point. Finish it, summarise, and wait for the go-ahea
 
 ## Phase 0: changes to the current system (do first)
 
-Added 2026-12-31. Five pieces to make before the transaction work, each its own stop point. No Cashflow migration is expected. 0.3 and part of 0.5 are in `costs-to-expect-api` and need deploying.
+Added 2026-12-31. Five pieces to make before the transaction work, each its own stop point. No Cashflow migration is expected. 0.3 and part of 0.5 are in `costs-to-expect-api` and need deploying. All API work, here and later, goes on the API's existing `code-review` branch (decided 2026-12-31: no new branch).
 
 ### 0.1 Naming and categories on the new resource type form
 
@@ -32,7 +32,7 @@ Period totals leave out any item that lacks a category or a subcategory, while A
 
 - `filteredSummary()` always inner-joins the category and subcategory tables. It does so in four places: `Summary` and `SummaryResourceTypeItem`, for both allocated-expense and allocated-transaction.
 - Join them only when filtering by them: category for a category filter, both for a subcategory filter.
-- Failing test first (in a date window: an item with no category, and one with no subcategory), then the fix, as an API PR.
+- Failing test first (in a date window: an item with no category, and one with no subcategory), then the fix.
 - This is probably behind the "empty filtered summary on a new resource" note in `Uri::itemsSummary()`. Check, and remove the note if so.
 - Result: after deploying, each calendar year's total matches that year's `years=true` subtotal.
 
@@ -158,7 +158,7 @@ This one is additive and doesn't break the existing item types. Only Phase 4 nee
 ### API phase: groundwork (costs-to-expect-api)
 - Parameter A on both summary endpoints, with the transformer and OPTIONS/docs updated, and tests.
 - Check `transaction_type` can be changed through PATCH and that `include-unpublished` isn't needed.
-- Deliver as an API PR. Cashflow doesn't change.
+- On the `code-review` branch, like the rest of the API work. Cashflow doesn't change.
 
 ### Phase 1: Transaction resource types work for expenses (cashflow only)
 - Use `! $resourceType->tracksExpenses()` to spot a transaction resource type, no new helper.
