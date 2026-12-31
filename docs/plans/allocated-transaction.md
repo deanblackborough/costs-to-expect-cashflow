@@ -1,14 +1,14 @@
 # Allocated transaction: income and expense
 
-Status: planned 2026-10-08, decisions confirmed the same day. Refreshed 2026-12-31, after the recurring expense rework was merged (PR #9). The only piece built so far is hiding Recurring for transaction resource types. Next up: Phase A, then Phase 1.
+Status: planned 2026-10-08, decisions confirmed the same day. Refreshed 2026-12-31, after the recurring expense rework was merged (PR #9). The only piece built so far is hiding Recurring for transaction resource types. Next up: Phase 0, then Phase 1.
 
 Each phase below is a stop point. Finish it, summarise, and wait for the go-ahead before the next one.
 
-## Phase A: tweaks to the current system (do first)
+## Phase 0: changes to the current system (do first)
 
-Added 2026-12-31. Two changes to make before the transaction work. Cashflow only: no API changes and no migration, as both settings already exist.
+Added 2026-12-31. Three separate pieces to make before the transaction work, each its own stop point. Cashflow only and no migration; the one possible API change is the check at the end of 0.3.
 
-### Naming and categories on the new resource type form
+### 0.1 Naming and categories on the new resource type form
 
 The form (`resource-types/create`) asks for name, description and type today. Add:
 
@@ -19,18 +19,34 @@ The form (`resource-types/create`) asks for name, description and type today. Ad
 
 Fix while here: the "added and split across ..." message in `ExpenseController::store` takes the plural from config, not from the resource type's setting.
 
-### Resources in a drop-down in the top menu
+### 0.2 Resources in a drop-down in the top menu
 
 - In `components/layouts/app.blade.php`, replace the row of resource links with a drop-down like the resource type one: a `<select>` that goes to the resource's page when changed. Recurring and Settings stay as links beside it.
 - It shows the current resource on that resource's own page. Elsewhere it shows a placeholder using the plural (e.g. "Children"), so every resource can be picked from anywhere.
 - As with resource types, a single resource is a plain link, not a drop-down. With none, show nothing.
 - The mobile menu already stacks them inside the hamburger, so it stays as it is.
 
+### 0.3 Choose the year for reporting periods
+
+A reporting period only shows its current window today, so "Year" always means this year, though there is data back to 2013.
+
+- A year `<select>` above the period buttons, on the dashboard and on the resource page.
+- "Current" is the first option and the default, and behaves as today. The years follow, newest first.
+- Choosing a year shows, for each period, the window that **starts** in that year: 1 Jan to 31 Dec 2016 for a calendar year, 5 April 2016 to 4 April 2017 for a financial year. The caption already spells out both years.
+- The years come from the data: the API's `years=true` summary lists every year that has items. The dashboard asks for the resource type and the resource page for that resource, one extra request each. Offer every year from the first with data up to now, plus one earlier if a period crosses 1 January.
+- All time isn't affected, so hide the select while it is chosen. With no periods defined, there is no select.
+- The year is a `?year=` query parameter and the page reloads (loading every year up front would hit the API's rate limit). Links from the dashboard to a resource, and the resource page's Newer/Older links, keep it. `period-switcher.js` already remembers the chosen period.
+- `ReportingPeriod::currentWindow()` gains a sibling that takes the start year, and `PeriodTotals` takes the year, including in its memo key. An invalid or future year falls back to Current.
+- Shares and the share bar follow the chosen year. The dashboard's "Recent" lists stay as the latest items.
+- **Open:** should the item list on the resource page also filter to the chosen year, or stay as everything, newest first? The API can filter items by `effective_date`.
+- **Check on real data:** period totals may leave out items with no category or subcategory (API change B). Compare each calendar year's total with that year's `years=true` subtotal, and if it falls short, do B as part of this piece.
+
 ### Tests and finish
 
 - The form saves both settings, blank naming falls back to the default, one of singular/plural on its own is rejected, and categories Off is stored.
 - The split message uses the resource type's plural.
 - The menu has a drop-down for two or more resources and a link for one.
+- A chosen year moves calendar and cross-year windows correctly, the years offered match the data, Current matches today's output, and All time is unchanged.
 - Run `bin/css` after the Blade changes.
 
 ## Where things stand
@@ -79,12 +95,12 @@ Fix while here: the "added and split across ..." message in `ExpenseController::
 These are additive and don't break the existing item types. Only Phase 4 needs them, so they can run in parallel with Phases 1-3. Start them early, because they need deploying.
 
 - **A. Summary grouped by transaction type.** Add a `transaction_types=true` summary parameter, on both the resource summary and the resource-type summary. It returns one row per currency and transaction type, `{currency, transaction_type, count, subtotal}`. Without it, Phase 4 needs two requests (income, expense) per window per scope, which doubles the pool sizes in `PeriodTotals`. The fallback is workable but costs more requests.
-- **B. Verify and fix the date-window summaries for uncategorised items.** `AllocatedTransaction\Models\Summary::filteredSummary()` (and the allocated-expense twin) inner-joins `item_category` and `item_sub_category`. Read from the code, any `filter=effective_date:...` summary would drop items with no category or subcategory. Cashflow's period totals all use that filter, and categories can be turned off per resource type. Phase 0 starts with a failing API test to prove or disprove this. If it holds, switch to left joins whenever no category/subcategory filter is given. It may also be what the "empty filtered summary on a new resource" note in `Uri::itemsSummary()` is about.
+- **B. Verify and fix the date-window summaries for uncategorised items.** `AllocatedTransaction\Models\Summary::filteredSummary()` (and the allocated-expense twin) inner-joins `item_category` and `item_sub_category`. Read from the code, any `filter=effective_date:...` summary would drop items with no category or subcategory. Cashflow's period totals all use that filter, and categories can be turned off per resource type. The API phase starts with a failing API test to prove or disprove this (sooner if the check in 0.3 shows a shortfall). If it holds, switch to left joins whenever no category/subcategory filter is given. It may also be what the "empty filtered summary on a new resource" note in `Uri::itemsSummary()` is about.
 - No API change is needed for the pending income itself. It stays local by design.
 
 ## Phases
 
-### Phase 0: API groundwork (costs-to-expect-api)
+### API phase: groundwork (costs-to-expect-api)
 - Failing test for B, then the fix.
 - Parameter A on both summary endpoints, with the transformer and OPTIONS/docs updated, and tests.
 - Check `transaction_type` can be changed through PATCH and that `include-unpublished` isn't needed.
