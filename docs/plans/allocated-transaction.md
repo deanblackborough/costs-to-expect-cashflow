@@ -1,13 +1,21 @@
 # Allocated transaction: income and expense
 
-Status: planned 2026-10-08, decisions confirmed the same day, not started. This is the next task.
+Status: planned 2026-10-08, decisions confirmed the same day. Refreshed 2026-12-31, after the recurring expense rework was merged (PR #9). The only piece built so far is hiding Recurring for transaction resource types. Next up: Phase 1.
 
 Each phase below is a stop point. Finish it, summarise, and wait for the go-ahead before the next one.
 
 ## Where things stand
 
-- The API already has the `allocated-transaction` item type. `transaction_type` (`expense` | `income`) is **required** on create and update. It also has `publish_after` and `actualised_total` (total x percentage). Amounts are always positive. Summaries accept a `transaction_type` filter, but without it they add income and expense together.
-- Cashflow lets you create a transaction resource type, but every form, action and total assumes `allocated-expense`. No `transaction_type` is sent, so adding an item gets a 422 from the API today. Nothing in the app knows about income.
+- The API already has the `allocated-transaction` item type. `transaction_type` (`expense` | `income`) is **required** on create. On update (PATCH) it is optional, and left as it is when not sent. The type also has `publish_after` and `actualised_total` (total x percentage). Amounts are always positive. Summaries accept a `transaction_type` filter, but without it they add income and expense together.
+- Cashflow lets you create a transaction resource type, but apart from Recurring (hidden for them), every form, action and total assumes `allocated-expense`. No `transaction_type` is sent, so adding an item gets a 422 from the API today. Nothing in the app knows about income.
+
+### Already built that this plan can use
+
+- `ResourceType::tracksExpenses()` and the `EnsureExpenseResourceType` middleware (404 for transaction resource types).
+- `ExpenseItemPayload`: the one place that builds the POST body for an expense, whether manual, copied or recurring.
+- `AssignItemCategory` / `CategoryAssignment`: category assignment that reports how far it got, so a retry can finish it.
+- `PostRecurringRun` and `recurring_expense_run_items`: a tested claim-then-post pattern that resumes after a partial failure.
+- `PostFailed` / `PostFailure`: turns an API refusal or an unreachable API into a short readable message.
 
 ## Behaviour we are building
 
@@ -32,7 +40,7 @@ Each phase below is a stop point. Finish it, summarise, and wait for the go-ahea
 3. The main totals are income, expenses, then net. Net is worked out per currency, never across currencies.
 4. A received income row stays in the local database (read-only) once pushed. That makes retry after a partial failure safe, and it keeps the rate/quantity/invoice dates, which the API has nowhere to store. Edits after receipt go through the normal API item edit.
 5. Three pricing modes from the start: hourly (rate x hours), daily (rate x days) and fixed total. Fixed total is its own mode, not an override of the other two.
-6. Recurring expenses will be dealt with later. They are still WIP and don't send `transaction_type`, so hide the Recurring entry points for transaction resource types and leave that code alone. The recurring rework is planned in `recurring-expenses.md` (expense-only, and it hides those same entry points), and transaction recurring will build on it afterwards.
+6. Recurring is expense-only for now. The rework in `recurring-expenses.md` is built, and it already hides Recurring for transaction resource types. Transaction recurring comes later and builds on it: add `transaction_type` to the template and the payload, then lift the gate.
 7. **Receiving** lets the user change the amount and the date. The dialog defaults to the invoiced total and today. The amount entered is what goes to the API. There are no partial payments: one income is received once.
 8. **Expected pay date** is picked directly. It is required when an income is marked invoiced and optional on a draft. No payment-terms calculation.
 9. **VAT/tax** is not handled yet and will be added later. Amounts are plain figures. Keep the table easy to extend (no assumptions baked into `total`).
@@ -54,27 +62,34 @@ These are additive and don't break the existing item types. Only Phase 4 needs t
 - Deliver as an API PR. Cashflow doesn't change.
 
 ### Phase 1: Transaction resource types work for expenses (cashflow only)
-- `ResourceType::isTransactional()` helper.
-- Expense create/update send `transaction_type=expense` for transaction resource types. Edit keeps the existing type.
-- Item lists show an income/expense badge. Hide Recurring for transaction resource types.
-- Tests via `FakesTheApi`, with a transaction-typed resource type.
+- Use `! $resourceType->tracksExpenses()` to spot a transaction resource type, no new helper.
+- Expense create sends `transaction_type=expense` for transaction resource types. Add it to `ExpenseItemPayload` as an optional key, left out otherwise, so expense resource types and recurring post exactly what they do now.
+- Edit sends no `transaction_type`: PATCH keeps the existing one.
+- Copy keeps the source item's type, both copy-to (`CopyExpense`) and the prefilled copy form, which has to carry it through to `store`. Without this, copying an income item would post it as an expense.
+- Item lists show an income/expense badge.
+- Tests via `FakesTheApi`, with a transaction-typed resource type (its default is `allocated-expense`), and extend `ExpenseItemPayloadTest`.
 - Result: a transaction resource type is usable for expenses, with no new storage.
 
 ### Phase 2: Local pending income (cashflow only, nothing pushed yet)
 - Migrations and models, mirroring the `RecurringExpense` and `RecurringExpenseAllocation` pattern:
   - `pending_incomes`: `resource_type_id`, name, description, `currency_id`, `pricing_type` (hourly|daily|fixed, a string column), `rate` and `quantity` (both nullable, so null for fixed; quantity means hours or days depending on the type), `total`, `expected_on`, `status` (draft|invoiced|received), `invoiced_on`, `received_on`, `received_total`, `category_id`, `subcategory_id`.
-  - `pending_income_allocations`: `resource_id`, percentage, `sort_order`, nullable `api_item_id`. This is for Phase 3's retry.
+  - `pending_income_allocations`: `resource_id`, percentage, `sort_order`, and nullable `api_item_id`, `api_item_category_id` and `categorised_at`. The last three are for Phase 3's retry, as on `recurring_expense_run_items`.
+  - Delete is a real delete. `RecurringExpense` now soft-deletes, but that is for disable/restore, which pending income doesn't have.
 - `isLate()` / `scopeLate()` derived from status and `expected_on`.
 - Pricing: total = rate x quantity for hourly and daily, rounded half-up to 2dp, done in one place in an action class rather than in the controller. For fixed, the entered total is used as is.
 - Validation: `expected_on` required to move to invoiced, optional on a draft.
-- Routes, controllers and views under `resource-types/{resourceType}/income`: pipeline list grouped by state, create, edit, delete, "mark invoiced". Gated by a middleware like `EnsureCategoriesEnabled` so expense resource types can't reach them.
+- Routes, controllers and views under `resource-types/{resourceType}/income`: pipeline list grouped by state, create, edit, delete, "mark invoiced". Gated by the mirror image of `EnsureExpenseResourceType` (404 for expense resource types, runs after `ResolveResourceType`).
 - Reuse the expense form components (split, details, amount). Add a pricing mode switch (hourly / daily / fixed) that shows rate + hours, rate + days, or just a total.
 - Result: income can be drafted, invoiced and shown as late, entirely locally.
 
 ### Phase 3: Mark received -> API
-- `MarkIncomeReceived` action. The user supplies the received amount and date, defaulting to the invoiced total and today (decision 7). Store them as `received_total` and `received_on`. For each allocation without an `api_item_id`: POST the item (`transaction_type=income`, `total` = received amount, `effective_date` = received date, with the allocation's `percentage`), save the returned id straight away, then assign the category. The row flips to `received` only once every allocation has an id. The retry must reuse the stored received amount and date, not read the form again.
-- A retry after a partial failure resumes instead of duplicating. This matters because `CreateExpense` shows these POSTs aren't atomic.
-- Extract the category-assignment helper out of `CreateExpense` so both share it.
+- `MarkIncomeReceived` action. The user supplies the received amount and date, defaulting to the invoiced total and today (decision 7). Store them as `received_total` and `received_on`. For each allocation without an `api_item_id`: POST the item with `ExpenseItemPayload` (`transaction_type=income`, `total` = received amount, `effective_date` = received date, with the allocation's `percentage`), save the returned id straight away, then assign the category with `AssignItemCategory`, saving `api_item_category_id` and `categorised_at` as they happen. The row flips to `received` only once every allocation has an id. The retry must reuse the stored received amount and date, not read the form again.
+- A retry after a partial failure resumes instead of duplicating. These POSTs aren't atomic; follow `PostRecurringRun`.
+- Post in the web request, not through the queue: the user is there to see a failure and retry.
+- Catch `ConnectionException` (`PostRecurringRun` does, `CreateExpense` doesn't) and reuse `PostFailed` for the message, moving it out of `Actions/Recurring`.
+- Take a lock per income, so a double submit can't post twice.
+- Once any allocation has an `api_item_id`, lock the row: no edit, no delete, only retry. Recurring lets a template be edited part-way through posting, which leaves the posted part on the old amount; don't copy that.
+- **Open:** if the category fails to assign, does the income still become `received` (log it, as a manual expense does) or wait for a successful retry (as recurring does)? Suggested: wait, as the columns to retry it are already there.
 - For hourly and daily income, add a line to the pushed description (e.g. `12.5h @ 40.00` or `3d @ 400.00`), since the API can't store the rate or quantity. If the received amount differs from the invoiced total, the line also says what was invoiced.
 - Optional: "add income already received" on the create form, which skips the pending stage and posts straight through.
 - Result: received income appears in the API and the existing item lists.
@@ -95,5 +110,5 @@ These are additive and don't break the existing item types. Only Phase 4 needs t
 ## Risks
 
 - The share bar and the headline figure in `PeriodTotals` assume expense-only data, so Phase 4 touches shared code. Keep the expense path's output identical, with tests pinning it.
-- The API's rate limit is a consideration for Phase 4 if API change A isn't ready (see `config/app/api.php` on pool concurrency). The limit is being raised for specific accounts.
+- The API's rate limit is a consideration for Phase 4 if API change A isn't ready (see `config/app/api.php` on pool concurrency). The limit is being raised for specific accounts. Background recurring jobs now use the same user's allowance.
 - Money maths currently uses floats with `number_format` at the edges. The rate x hours product and the allocation split should round explicitly, not rely on float formatting.
